@@ -1,0 +1,617 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>Automated Student Result & CGPA System using Deep Learning</title>
+    <script src="https://cdn.tailwindcss.com"></script>
+    <script src="https://cdn.jsdelivr.net/npm/chart.js"></script>
+    <link href="https://cdnjs.cloudflare.com/ajax/libs/font-awesome/6.4.0/css/all.min.css" rel="stylesheet">
+    <style>
+        @import url('https://fonts.googleapis.com/css2?family=Inter:wght@300;400;500;600;700&display=swap');
+        * { font-family: 'Inter', sans-serif; }
+        .sidebar { transition: all 0.3s ease; background: linear-gradient(180deg, #1e293b 0%, #0f172a 100%); }
+        .sidebar-item { transition: all 0.2s ease; border-left: 3px solid transparent; }
+        .sidebar-item:hover, .sidebar-item.active { background: rgba(59, 130, 246, 0.15); border-left-color: #3b82f6; }
+        .card-hover { transition: transform 0.2s ease, box-shadow 0.2s ease; }
+        .card-hover:hover { transform: translateY(-2px); box-shadow: 0 10px 25px -5px rgba(0, 0, 0, 0.1); }
+        .fade-in { animation: fadeIn 0.3s ease-in; }
+        @keyframes fadeIn { from { opacity: 0; transform: translateY(10px); } to { opacity: 1; transform: translateY(0); } }
+        .risk-low { background: #dcfce7; color: #166534; }
+        .risk-medium { background: #fef3c7; color: #92400e; }
+        .risk-high { background: #fee2e2; color: #991b1b; }
+        .grade-o { background: #dcfce7; color: #166534; }
+        .grade-aplus { background: #dbeafe; color: #1e40af; }
+        .grade-a { background: #e0e7ff; color: #3730a3; }
+        .grade-bplus { background: #fef3c7; color: #92400e; }
+        .grade-b { background: #ffedd5; color: #9a3412; }
+        .grade-ra { background: #fee2e2; color: #991b1b; }
+        .loading-spinner { border: 3px solid #f3f3f3; border-top: 3px solid #3b82f6; border-radius: 50%; width: 24px; height: 24px; animation: spin 1s linear infinite; }
+        @keyframes spin { 0% { transform: rotate(0deg); } 100% { transform: rotate(360deg); } }
+        .toast { position: fixed; top: 20px; right: 20px; padding: 12px 24px; border-radius: 8px; color: white; font-weight: 500; z-index: 9999; animation: slideIn 0.3s ease; }
+        @keyframes slideIn { from { transform: translateX(100%); opacity: 0; } to { transform: translateX(0); opacity: 1; } }
+        .toast.success { background: #10b981; }
+        .toast.error { background: #ef4444; }
+        .toast.info { background: #3b82f6; }
+        .table-container { overflow-x: auto; }
+        .modal-overlay { background: rgba(0, 0, 0, 0.5); backdrop-filter: blur(4px); }
+        input:focus, select:focus, textarea:focus { outline: none; border-color: #3b82f6; box-shadow: 0 0 0 3px rgba(59, 130, 246, 0.1); }
+        .progress-bar { height: 8px; border-radius: 4px; background: #e5e7eb; overflow: hidden; }
+        .progress-fill { height: 100%; border-radius: 4px; transition: width 0.5s ease; }
+        ::-webkit-scrollbar { width: 8px; height: 8px; }
+        ::-webkit-scrollbar-track { background: #f1f5f9; }
+        ::-webkit-scrollbar-thumb { background: #cbd5e1; border-radius: 4px; }
+        ::-webkit-scrollbar-thumb:hover { background: #94a3b8; }
+        @media (max-width: 768px) {
+            .sidebar { position: fixed; z-index: 50; transform: translateX(-100%); }
+            .sidebar.open { transform: translateX(0); }
+            .main-content { margin-left: 0 !important; }
+        }
+        .btn-loading { position: relative; pointer-events: none; opacity: 0.7; }
+        .btn-loading::after {
+            content: "";
+            position: absolute;
+            width: 16px; height: 16px;
+            border: 2px solid transparent;
+            border-top-color: currentColor;
+            border-radius: 50%;
+            animation: spin 0.6s linear infinite;
+            right: 12px; top: 50%; transform: translateY(-50%);
+        }
+    </style>
+</head>
+<body class="bg-gray-50 text-gray-800">
+<div id="app"></div>
+<script>
+    const API_URL = 'http://localhost:5000';
+    let currentUser = null;
+    let authToken = localStorage.getItem('token');
+    let chartInstances = {};
+    let currentStudentId = null;
+
+    function showToast(message, type = 'info') {
+        const toast = document.createElement('div');
+        toast.className = `toast ${type}`;
+        toast.textContent = message;
+        document.body.appendChild(toast);
+        setTimeout(() => toast.remove(), 3000);
+    }
+
+    function formatDate(dateString) {
+        if (!dateString) return 'N/A';
+        return new Date(dateString).toLocaleDateString('en-US', { year: 'numeric', month: 'short', day: 'numeric' });
+    }
+
+    function getRiskClass(risk) {
+        return risk === 'LOW' ? 'risk-low' : risk === 'MEDIUM' ? 'risk-medium' : 'risk-high';
+    }
+
+    function getGradeClass(grade) {
+        const classes = { 'O': 'grade-o', 'A+': 'grade-aplus', 'A': 'grade-a', 'B+': 'grade-bplus', 'B': 'grade-b', 'RA': 'grade-ra' };
+        return classes[grade] || 'bg-gray-100 text-gray-800';
+    }
+
+    async function apiCall(endpoint, options = {}) {
+        const url = `${API_URL}${endpoint}`;
+        const config = {
+            headers: { 'Content-Type': 'application/json', ...(authToken && { 'Authorization': `Bearer ${authToken}` }) },
+            ...options
+        };
+        try {
+            const response = await fetch(url, config);
+            const data = await response.json();
+            if (!response.ok) {
+                if (response.status === 401 || response.status === 403) { logout(); throw new Error('Session expired. Please login again.'); }
+                throw new Error(data.message || 'An error occurred');
+            }
+            return data;
+        } catch (error) { showToast(error.message, 'error'); throw error; }
+    }
+
+    async function login(email, password) {
+        try {
+            const data = await apiCall('/login', { method: 'POST', body: JSON.stringify({ email, password }) });
+            authToken = data.token;
+            currentUser = data.user;
+            localStorage.setItem('token', authToken);
+            localStorage.setItem('user', JSON.stringify(currentUser));
+            showToast('Login successful!', 'success');
+            renderApp();
+        } catch (error) { console.error('Login error:', error); }
+    }
+
+    function logout() {
+        authToken = null;
+        currentUser = null;
+        currentStudentId = null;
+        localStorage.removeItem('token');
+        localStorage.removeItem('user');
+        showToast('Logged out successfully', 'info');
+        renderApp();
+    }
+
+    function checkAuth() {
+        const storedUser = localStorage.getItem('user');
+        if (authToken && storedUser) { currentUser = JSON.parse(storedUser); return true; }
+        return false;
+    }
+
+    let currentPage = 'dashboard';
+    function navigateTo(page) { currentPage = page; renderApp(); }
+
+    function renderApp() {
+        const app = document.getElementById('app');
+        if (!checkAuth()) {
+            app.innerHTML = renderLoginPage();
+            attachLoginListeners();
+            return;
+        }
+        app.innerHTML = `
+            <div class="flex h-screen overflow-hidden">
+                ${renderSidebar()}
+                <div class="flex-1 flex flex-col overflow-hidden main-content">
+                    ${renderHeader()}
+                    <main class="flex-1 overflow-y-auto bg-gray-50 p-6">
+                        <div class="fade-in">${renderPageContent()}</div>
+                    </main>
+                </div>
+            </div>`;
+        attachSidebarListeners();
+        initializePageScripts();
+    }
+
+    function renderLoginPage() {
+        return `
+            <div class="min-h-screen flex items-center justify-center bg-gradient-to-br from-slate-900 via-blue-900 to-slate-900">
+                <div class="bg-white rounded-2xl shadow-2xl p-8 w-full max-w-md mx-4">
+                    <div class="text-center mb-8">
+                        <div class="w-16 h-16 bg-blue-600 rounded-xl flex items-center justify-center mx-auto mb-4">
+                            <i class="fas fa-graduation-cap text-white text-2xl"></i>
+                        </div>
+                        <h1 class="text-2xl font-bold text-gray-900">Student Result System</h1>
+                        <p class="text-gray-500 mt-1">Automated CGPA & ANN Prediction</p>
+                    </div>
+                    <form id="loginForm" class="space-y-5">
+                        <div>
+                            <label class="block text-sm font-medium text-gray-700 mb-1">Email Address</label>
+                            <div class="relative">
+                                <i class="fas fa-envelope absolute left-3 top-3 text-gray-400"></i>
+                                <input type="email" id="email" required class="w-full pl-10 pr-4 py-2.5 border border-gray-300 rounded-lg focus:ring-2 focus:ring-blue-500 focus:border-transparent" placeholder="Enter your email">
+                            </div>
+                        </div>
+                        <div>
+                            <label class="block text-sm font-medium text-gray-700 mb-1">Password</label>
+                            <div class="relative">
+                                <i class="fas fa-lock absolute left-3 top-3 text-gray-400"></i>
+                                <input type="password" id="password" required class="w-full pl-10 pr-4 py-2.5 border border-gray-300 rounded-lg focus:ring-2 focus:ring-blue-500 focus:border-transparent" placeholder="Enter your password">
+                            </div>
+                        </div>
+                        <button type="submit" class="w-full bg-blue-600 hover:bg-blue-700 text-white font-semibold py-2.5 rounded-lg transition-colors flex items-center justify-center gap-2">
+                            <i class="fas fa-sign-in-alt"></i> Sign In
+                        </button>
+                    </form>
+                    <div class="mt-6 p-4 bg-blue-50 rounded-lg">
+                        <p class="text-sm text-blue-800 font-medium mb-2">Demo Credentials:</p>
+                        <div class="text-xs text-blue-600 space-y-1">
+                            <p><strong>COE:</strong> coe@college.edu / password123</p>
+                            <p><strong>HOD:</strong> hod.cse@college.edu / password123</p>
+                            <p><strong>Mentor:</strong> mentor.raj@college.edu / password123</p>
+                            <p><strong>Student:</strong> kumar@student.edu / password123</p>
+                        </div>
+                    </div>
+                </div>
+            </div>`;
+    }
+
+    function attachLoginListeners() {
+        const form = document.getElementById('loginForm');
+        if (form) form.addEventListener('submit', (e) => {
+            e.preventDefault();
+            login(document.getElementById('email').value, document.getElementById('password').value);
+        });
+    }
+
+    function renderSidebar() {
+        const menuItems = [
+            { id: 'dashboard', icon: 'fa-tachometer-alt', label: 'Dashboard', roles: ['Mentor', 'HOD', 'COE', 'Student'] },
+            { id: 'profile', icon: 'fa-user', label: 'Profile', roles: ['Mentor', 'HOD', 'COE', 'Student'] },
+            { id: 'enrollment', icon: 'fa-user-plus', label: 'Student Enrollment', roles: ['Mentor', 'COE'] },
+            { id: 'students', icon: 'fa-users', label: 'Student Details', roles: ['Mentor', 'HOD', 'COE', 'Student'] },
+            { id: 'marks', icon: 'fa-edit', label: 'Marks Entry', roles: ['Mentor'] },
+            { id: 'results', icon: 'fa-file-alt', label: 'Results', roles: ['COE', 'HOD', 'Student'] },
+            { id: 'cgpa', icon: 'fa-chart-line', label: 'CGPA Analysis', roles: ['Mentor', 'HOD', 'COE', 'Student'] },
+            { id: 'prediction', icon: 'fa-brain', label: 'AI Prediction', roles: ['Mentor', 'HOD', 'COE', 'Student'] },
+            { id: 'reports', icon: 'fa-file-pdf', label: 'Reports', roles: ['Mentor', 'HOD', 'COE', 'Student'] },
+        ];
+        const filteredItems = menuItems.filter(item => item.roles.includes(currentUser.role));
+        return `
+            <aside id="sidebar" class="sidebar w-64 flex-shrink-0 text-white overflow-y-auto">
+                <div class="p-6 border-b border-gray-700">
+                    <div class="flex items-center gap-3">
+                        <div class="w-10 h-10 bg-blue-500 rounded-lg flex items-center justify-center"><i class="fas fa-graduation-cap text-xl"></i></div>
+                        <div><h2 class="font-bold text-lg">CGPA System</h2><p class="text-xs text-gray-400">ANN Powered</p></div>
+                    </div>
+                </div>
+                <nav class="p-4 space-y-1">
+                    ${filteredItems.map(item => `<button onclick="navigateTo('${item.id}')" class="sidebar-item w-full flex items-center gap-3 px-4 py-3 rounded-lg text-left ${currentPage === item.id ? 'active' : ''}"><i class="fas ${item.icon} w-5"></i><span class="font-medium">${item.label}</span></button>`).join('')}
+                    <div class="pt-4 mt-4 border-t border-gray-700">
+                        <button onclick="logout()" class="sidebar-item w-full flex items-center gap-3 px-4 py-3 rounded-lg text-left text-red-400 hover:text-red-300"><i class="fas fa-sign-out-alt w-5"></i><span class="font-medium">Logout</span></button>
+                    </div>
+                </nav>
+                <div class="p-4 mt-auto border-t border-gray-700">
+                    <div class="flex items-center gap-3"><div class="w-10 h-10 bg-gray-700 rounded-full flex items-center justify-center"><i class="fas fa-user text-gray-400"></i></div><div><p class="font-medium text-sm">${currentUser.username}</p><p class="text-xs text-gray-400">${currentUser.role}</p></div></div>
+                </div>
+            </aside>`;
+    }
+
+    function renderHeader() {
+        const pageTitles = { dashboard: 'Dashboard', profile: 'My Profile', enrollment: 'Student Enrollment', students: 'Student Details', marks: 'Marks Entry', results: 'Result Management', cgpa: 'CGPA Analysis', prediction: 'AI Prediction', reports: 'Reports' };
+        return `<header class="bg-white border-b border-gray-200 px-6 py-4 flex items-center justify-between">
+            <div class="flex items-center gap-3"><button id="mobileMenuBtn" class="md:hidden text-gray-600 hover:text-gray-900"><i class="fas fa-bars text-xl"></i></button><div><h1 class="text-xl font-bold text-gray-900">${pageTitles[currentPage] || 'Dashboard'}</h1><p class="text-sm text-gray-500">Welcome back, ${currentUser.username}</p></div></div>
+            <div class="flex items-center gap-4"><div class="px-3 py-1 bg-blue-100 text-blue-800 rounded-full text-sm font-medium">${currentUser.role}</div><div class="w-10 h-10 bg-gray-200 rounded-full flex items-center justify-center"><i class="fas fa-user text-gray-600"></i></div></div>
+        </header>`;
+    }
+
+    function renderPageContent() {
+        switch(currentPage) {
+            case 'dashboard': return renderDashboard();
+            case 'profile': return renderProfile();
+            case 'enrollment': return renderEnrollment();
+            case 'students': return renderStudents();
+            case 'marks': return renderMarks();
+            case 'results': return renderResults();
+            case 'cgpa': return renderCGPA();
+            case 'prediction': return renderPrediction();
+            case 'reports': return renderReports();
+            default: return renderDashboard();
+        }
+    }
+
+    function attachSidebarListeners() {
+        const mobileBtn = document.getElementById('mobileMenuBtn');
+        const sidebar = document.getElementById('sidebar');
+        if (mobileBtn && sidebar) mobileBtn.addEventListener('click', () => sidebar.classList.toggle('open'));
+        const modal = document.getElementById('studentModal');
+        if (modal) modal.addEventListener('click', (e) => { if (e.target === modal) closeStudentModal(); });
+    }
+
+    function initializePageScripts() {
+        Object.values(chartInstances).forEach(chart => chart.destroy());
+        chartInstances = {};
+        if (currentPage === 'dashboard') initDashboard();
+        if (currentPage === 'profile') initProfile();
+        if (currentPage === 'enrollment') initEnrollment();
+        if (currentPage === 'students') initStudents();
+        if (currentPage === 'marks') initMarks();
+        if (currentPage === 'results') initResults();
+        if (currentPage === 'cgpa') initCGPA();
+        if (currentPage === 'prediction') initPrediction();
+        if (currentPage === 'reports') initReports();
+    }
+
+    function renderDashboard() {
+        return `<div class="space-y-6">${currentUser.role === 'Student' ? renderStudentDashboard() : renderAdminDashboard()}</div>`;
+    }
+
+    function renderStudentDashboard() {
+        return `<div class="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-6">
+            <div class="bg-white rounded-xl shadow-sm p-6 card-hover"><div class="flex items-center justify-between mb-4"><div class="w-12 h-12 bg-blue-100 rounded-lg flex items-center justify-center"><i class="fas fa-chart-line text-blue-600 text-xl"></i></div><span class="text-sm text-gray-500">Current CGPA</span></div><h3 class="text-3xl font-bold text-gray-900" id="studentCGPA">--</h3><p class="text-sm text-gray-500 mt-1">Overall Performance</p></div>
+            <div class="bg-white rounded-xl shadow-sm p-6 card-hover"><div class="flex items-center justify-between mb-4"><div class="w-12 h-12 bg-red-100 rounded-lg flex items-center justify-center"><i class="fas fa-exclamation-triangle text-red-600 text-xl"></i></div><span class="text-sm text-gray-500">Pending Arrears</span></div><h3 class="text-3xl font-bold text-gray-900" id="studentArrears">--</h3><p class="text-sm text-gray-500 mt-1">Subjects to clear</p></div>
+            <div class="bg-white rounded-xl shadow-sm p-6 card-hover"><div class="flex items-center justify-between mb-4"><div class="w-12 h-12 bg-green-100 rounded-lg flex items-center justify-center"><i class="fas fa-brain text-green-600 text-xl"></i></div><span class="text-sm text-gray-500">AI Prediction</span></div><h3 class="text-3xl font-bold text-gray-900" id="studentPrediction">--</h3><p class="text-sm text-gray-500 mt-1">Predicted CGPA</p></div></div>
+            <div class="mt-8 bg-white rounded-xl shadow-sm p-6"><h3 class="text-lg font-bold text-gray-900 mb-4">Quick Actions</h3><div class="grid grid-cols-1 md:grid-cols-3 gap-4">
+                <button onclick="navigateTo('students')" class="p-4 border border-gray-200 rounded-lg hover:bg-gray-50 text-left"><i class="fas fa-user text-blue-600 mb-2"></i><p class="font-medium">View Profile</p></button>
+                <button onclick="navigateTo('cgpa')" class="p-4 border border-gray-200 rounded-lg hover:bg-gray-50 text-left"><i class="fas fa-chart-bar text-green-600 mb-2"></i><p class="font-medium">CGPA Analysis</p></button>
+                <button onclick="navigateTo('reports')" class="p-4 border border-gray-200 rounded-lg hover:bg-gray-50 text-left"><i class="fas fa-file-pdf text-red-600 mb-2"></i><p class="font-medium">Download Report</p></button>
+            </div></div>`;
+    }
+
+    function renderAdminDashboard() {
+        return `<div class="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-4 gap-6">
+            <div class="bg-white rounded-xl shadow-sm p-6 card-hover"><div class="flex items-center justify-between mb-4"><div class="w-12 h-12 bg-blue-100 rounded-lg flex items-center justify-center"><i class="fas fa-users text-blue-600 text-xl"></i></div><span class="text-sm text-gray-500">Total Students</span></div><h3 class="text-3xl font-bold text-gray-900" id="totalStudents">--</h3><p class="text-sm text-green-600 mt-1"><i class="fas fa-arrow-up"></i> Active</p></div>
+            <div class="bg-white rounded-xl shadow-sm p-6 card-hover"><div class="flex items-center justify-between mb-4"><div class="w-12 h-12 bg-green-100 rounded-lg flex items-center justify-center"><i class="fas fa-check-circle text-green-600 text-xl"></i></div><span class="text-sm text-gray-500">Pass %</span></div><h3 class="text-3xl font-bold text-gray-900" id="passPercentage">--%</h3><div class="progress-bar mt-2"><div class="progress-fill bg-green-500" id="passBar" style="width: 0%"></div></div></div>
+            <div class="bg-white rounded-xl shadow-sm p-6 card-hover"><div class="flex items-center justify-between mb-4"><div class="w-12 h-12 bg-red-100 rounded-lg flex items-center justify-center"><i class="fas fa-times-circle text-red-600 text-xl"></i></div><span class="text-sm text-gray-500">Fail %</span></div><h3 class="text-3xl font-bold text-gray-900" id="failPercentage">--%</h3><div class="progress-bar mt-2"><div class="progress-fill bg-red-500" id="failBar" style="width: 0%"></div></div></div>
+            <div class="bg-white rounded-xl shadow-sm p-6 card-hover"><div class="flex items-center justify-between mb-4"><div class="w-12 h-12 bg-purple-100 rounded-lg flex items-center justify-center"><i class="fas fa-building text-purple-600 text-xl"></i></div><span class="text-sm text-gray-500">Departments</span></div><h3 class="text-3xl font-bold text-gray-900" id="totalDepartments">--</h3><p class="text-sm text-gray-500 mt-1">Active departments</p></div></div>
+            <div class="grid grid-cols-1 lg:grid-cols-2 gap-6 mt-8">
+                <div class="bg-white rounded-xl shadow-sm p-6"><h3 class="text-lg font-bold text-gray-900 mb-4">Top Students</h3><div class="table-container"><table class="w-full text-sm"><thead class="bg-gray-50"><tr><th class="px-4 py-3 text-left font-medium text-gray-700">Rank</th><th class="px-4 py-3 text-left font-medium text-gray-700">Student</th><th class="px-4 py-3 text-left font-medium text-gray-700">Register No</th><th class="px-4 py-3 text-left font-medium text-gray-700">CGPA</th></tr></thead><tbody id="topStudentsTable"><tr><td colspan="4" class="px-4 py-4 text-center text-gray-500">Loading...</td></tr></tbody></table></div></div>
+                <div class="bg-white rounded-xl shadow-sm p-6"><h3 class="text-lg font-bold text-gray-900 mb-4">Department Distribution</h3><canvas id="deptChart" height="200"></canvas></div>
+            </div>
+            <div class="grid grid-cols-1 lg:grid-cols-2 gap-6 mt-6">
+                <div class="bg-white rounded-xl shadow-sm p-6"><h3 class="text-lg font-bold text-gray-900 mb-4">Subject-wise Arrears</h3><canvas id="arrearChart" height="200"></canvas></div>
+                <div class="bg-white rounded-xl shadow-sm p-6"><h3 class="text-lg font-bold text-gray-900 mb-4">Pass vs Fail</h3><canvas id="passFailChart" height="200"></canvas></div>
+            </div>`;
+    }
+
+    async function initDashboard() {
+        try {
+            const data = await apiCall('/dashboard');
+            if (currentUser.role === 'Student') {
+                document.getElementById('studentCGPA').textContent = data.myCGPA ? parseFloat(data.myCGPA).toFixed(2) : 'N/A';
+                document.getElementById('studentArrears').textContent = data.myArrears || 0;
+                try {
+                    if (currentStudentId) {
+                        const pred = await apiCall(`/predict/student/${currentStudentId}`);
+                        document.getElementById('studentPrediction').textContent = pred.predictedCGPA;
+                    } else {
+                        const students = await apiCall('/students?limit=1');
+                        if (students.students.length > 0) {
+                            currentStudentId = students.students[0].id;
+                            const pred = await apiCall(`/predict/student/${currentStudentId}`);
+                            document.getElementById('studentPrediction').textContent = pred.predictedCGPA;
+                        }
+                    }
+                } catch (e) { document.getElementById('studentPrediction').textContent = 'N/A'; }
+            } else {
+                document.getElementById('totalStudents').textContent = data.totalStudents || 0;
+                document.getElementById('passPercentage').textContent = (data.passPercentage || 0) + '%';
+                document.getElementById('failPercentage').textContent = (data.failPercentage || 0) + '%';
+                document.getElementById('totalDepartments').textContent = data.totalDepartments || 0;
+                document.getElementById('passBar').style.width = (data.passPercentage || 0) + '%';
+                document.getElementById('failBar').style.width = (data.failPercentage || 0) + '%';
+                const topTable = document.getElementById('topStudentsTable');
+                if (data.topStudents && data.topStudents.length > 0) topTable.innerHTML = data.topStudents.map((s, i) => `<tr class="border-b border-gray-100"><td class="px-4 py-3"><span class="w-6 h-6 ${i < 3 ? 'bg-yellow-100 text-yellow-800' : 'bg-gray-100 text-gray-600'} rounded-full flex items-center justify-center text-xs font-bold">${i + 1}</span></td><td class="px-4 py-3 font-medium">${s.name}</td><td class="px-4 py-3 text-gray-500">${s.register_number}</td><td class="px-4 py-3"><span class="px-2 py-1 bg-green-100 text-green-800 rounded-full text-xs font-medium">${parseFloat(s.cgpa).toFixed(2)}</span></td></tr>`).join('');
+                else topTable.innerHTML = '<tr><td colspan="4" class="px-4 py-4 text-center text-gray-500">No data available</td></tr>';
+                if (data.departmentDistribution && data.departmentDistribution.length > 0) {
+                    const ctx1 = document.getElementById('deptChart');
+                    if (ctx1) chartInstances.deptChart = new Chart(ctx1, { type: 'doughnut', data: { labels: data.departmentDistribution.map(d => d.name), datasets: [{ data: data.departmentDistribution.map(d => d.count), backgroundColor: ['#3b82f6', '#10b981', '#f59e0b', '#ef4444', '#8b5cf6'] }] }, options: { responsive: true, maintainAspectRatio: false } });
+                }
+                if (data.subjectArrears && data.subjectArrears.length > 0) {
+                    const ctx2 = document.getElementById('arrearChart');
+                    if (ctx2) chartInstances.arrearChart = new Chart(ctx2, { type: 'bar', data: { labels: data.subjectArrears.map(s => s.name.substring(0, 15)), datasets: [{ label: 'Arrears', data: data.subjectArrears.map(s => s.count), backgroundColor: '#ef4444' }] }, options: { responsive: true, maintainAspectRatio: false } });
+                }
+                const ctx3 = document.getElementById('passFailChart');
+                if (ctx3) chartInstances.passFailChart = new Chart(ctx3, { type: 'pie', data: { labels: ['Pass', 'Fail'], datasets: [{ data: [data.passPercentage || 0, data.failPercentage || 0], backgroundColor: ['#10b981', '#ef4444'] }] }, options: { responsive: true, maintainAspectRatio: false } });
+            }
+        } catch (error) { console.error('Dashboard init error:', error); }
+    }
+
+    function renderProfile() {
+        return `<div class="max-w-2xl mx-auto"><div class="bg-white rounded-xl shadow-sm p-8">
+            <div class="flex items-center gap-6 mb-8"><div class="w-20 h-20 bg-blue-100 rounded-full flex items-center justify-center"><i class="fas fa-user text-blue-600 text-3xl"></i></div><div><h2 class="text-2xl font-bold text-gray-900">${currentUser.username}</h2><p class="text-gray-500">${currentUser.email}</p><span class="inline-block mt-2 px-3 py-1 bg-blue-100 text-blue-800 rounded-full text-sm font-medium">${currentUser.role}</span></div></div>
+            <form id="profileForm" class="space-y-6"><div><label class="block text-sm font-medium text-gray-700 mb-1">Username</label><input type="text" id="profileUsername" value="${currentUser.username}" class="w-full px-4 py-2.5 border border-gray-300 rounded-lg"></div>
+            <div class="border-t border-gray-200 pt-6"><h3 class="text-lg font-semibold text-gray-900 mb-4">Change Password</h3><div class="space-y-4"><div><label class="block text-sm font-medium text-gray-700 mb-1">Current Password</label><input type="password" id="currentPassword" class="w-full px-4 py-2.5 border border-gray-300 rounded-lg" placeholder="Enter current password"></div><div><label class="block text-sm font-medium text-gray-700 mb-1">New Password</label><input type="password" id="newPassword" class="w-full px-4 py-2.5 border border-gray-300 rounded-lg" placeholder="Enter new password"></div><div><label class="block text-sm font-medium text-gray-700 mb-1">Confirm New Password</label><input type="password" id="confirmPassword" class="w-full px-4 py-2.5 border border-gray-300 rounded-lg" placeholder="Confirm new password"></div></div></div>
+            <button type="submit" class="w-full bg-blue-600 hover:bg-blue-700 text-white font-semibold py-2.5 rounded-lg transition-colors">Update Profile</button></form>
+        </div></div>`;
+    }
+
+    function initProfile() {
+        const form = document.getElementById('profileForm');
+        if (!form) return;
+        form.addEventListener('submit', async (e) => {
+            e.preventDefault();
+            const username = document.getElementById('profileUsername').value;
+            const currentPassword = document.getElementById('currentPassword').value;
+            const newPassword = document.getElementById('newPassword').value;
+            const confirmPassword = document.getElementById('confirmPassword').value;
+            if (newPassword && newPassword !== confirmPassword) { showToast('Passwords do not match', 'error'); return; }
+            const body = { username };
+            if (newPassword) { body.currentPassword = currentPassword; body.newPassword = newPassword; }
+            try { await apiCall('/profile', { method: 'PUT', body: JSON.stringify(body) }); currentUser.username = username; localStorage.setItem('user', JSON.stringify(currentUser)); showToast('Profile updated successfully', 'success'); renderApp(); }
+            catch (error) { console.error('Profile update error:', error); }
+        });
+    }
+
+    function renderEnrollment() {
+        return `<div class="max-w-4xl mx-auto"><div class="bg-white rounded-xl shadow-sm p-8"><h2 class="text-xl font-bold text-gray-900 mb-6">Student Enrollment Form</h2>
+            <form id="enrollmentForm" class="space-y-6"><div class="grid grid-cols-1 md:grid-cols-2 gap-6">
+            <div><label class="block text-sm font-medium text-gray-700 mb-1">Student Name *</label><input type="text" id="enrollName" required class="w-full px-4 py-2.5 border border-gray-300 rounded-lg" placeholder="Enter full name"></div>
+            <div><label class="block text-sm font-medium text-gray-700 mb-1">Register Number *</label><input type="text" id="enrollRegNo" required class="w-full px-4 py-2.5 border border-gray-300 rounded-lg" placeholder="e.g., 2024001"></div>
+            <div><label class="block text-sm font-medium text-gray-700 mb-1">Department *</label><select id="enrollDept" required class="w-full px-4 py-2.5 border border-gray-300 rounded-lg"><option value="">Select Department</option><option value="1">Computer Science (CSE)</option><option value="2">Artificial Intelligence (AI)</option><option value="3">Mechanical Engineering (MECH)</option><option value="4">Electrical Engineering (EEE)</option><option value="5">Civil Engineering (CIVIL)</option></select></div>
+            <div><label class="block text-sm font-medium text-gray-700 mb-1">Year *</label><select id="enrollYear" required class="w-full px-4 py-2.5 border border-gray-300 rounded-lg"><option value="">Select Year</option><option value="1">1st Year</option><option value="2">2nd Year</option><option value="3">3rd Year</option><option value="4">4th Year</option></select></div>
+            <div><label class="block text-sm font-medium text-gray-700 mb-1">Email *</label><input type="email" id="enrollEmail" required class="w-full px-4 py-2.5 border border-gray-300 rounded-lg" placeholder="student@email.com"></div>
+            <div><label class="block text-sm font-medium text-gray-700 mb-1">Phone</label><input type="tel" id="enrollPhone" class="w-full px-4 py-2.5 border border-gray-300 rounded-lg" placeholder="+91 98765 43210"></div>
+            <div><label class="block text-sm font-medium text-gray-700 mb-1">Batch</label><input type="text" id="enrollBatch" class="w-full px-4 py-2.5 border border-gray-300 rounded-lg" placeholder="e.g., 2024-2028"></div></div>
+            <div class="flex gap-4"><button type="submit" class="bg-blue-600 hover:bg-blue-700 text-white font-semibold px-8 py-2.5 rounded-lg transition-colors"><i class="fas fa-user-plus mr-2"></i>Enroll Student</button><button type="reset" class="bg-gray-200 hover:bg-gray-300 text-gray-700 font-semibold px-8 py-2.5 rounded-lg transition-colors">Reset</button></div></form>
+        </div></div>`;
+    }
+
+    function initEnrollment() {
+        const form = document.getElementById('enrollmentForm');
+        if (!form) return;
+        form.addEventListener('submit', async (e) => {
+            e.preventDefault();
+            const body = { name: document.getElementById('enrollName').value, registerNumber: document.getElementById('enrollRegNo').value, departmentId: parseInt(document.getElementById('enrollDept').value), year: parseInt(document.getElementById('enrollYear').value), email: document.getElementById('enrollEmail').value, phone: document.getElementById('enrollPhone').value, batch: document.getElementById('enrollBatch').value };
+            try { const data = await apiCall('/students', { method: 'POST', body: JSON.stringify(body) }); showToast(`Student enrolled! Default password: ${data.defaultPassword}`, 'success'); form.reset(); }
+            catch (error) { console.error('Enrollment error:', error); }
+        });
+    }
+
+    function renderStudents() {
+        return `<div class="space-y-6"><div class="bg-white rounded-xl shadow-sm p-6">
+            <div class="flex flex-col md:flex-row gap-4 mb-6"><div class="flex-1"><input type="text" id="studentSearch" placeholder="Search by name, register number..." class="w-full px-4 py-2.5 border border-gray-300 rounded-lg"></div>
+            <select id="studentDeptFilter" class="px-4 py-2.5 border border-gray-300 rounded-lg"><option value="">All Departments</option><option value="1">CSE</option><option value="2">AI</option><option value="3">MECH</option><option value="4">EEE</option><option value="5">CIVIL</option></select>
+            <select id="studentYearFilter" class="px-4 py-2.5 border border-gray-300 rounded-lg"><option value="">All Years</option><option value="1">1st Year</option><option value="2">2nd Year</option><option value="3">3rd Year</option><option value="4">4th Year</option></select></div>
+            <div class="table-container"><table class="w-full text-sm"><thead class="bg-gray-50"><tr><th class="px-4 py-3 text-left font-medium text-gray-700">Register No</th><th class="px-4 py-3 text-left font-medium text-gray-700">Name</th><th class="px-4 py-3 text-left font-medium text-gray-700">Department</th><th class="px-4 py-3 text-left font-medium text-gray-700">Year</th><th class="px-4 py-3 text-left font-medium text-gray-700">CGPA</th><th class="px-4 py-3 text-left font-medium text-gray-700">Arrears</th><th class="px-4 py-3 text-left font-medium text-gray-700">Actions</th></tr></thead><tbody id="studentsTableBody"><tr><td colspan="7" class="px-4 py-8 text-center text-gray-500">Loading students...</td></tr></tbody></table></div>
+            <div class="flex items-center justify-between mt-4" id="studentsPagination"></div></div></div>
+            <div id="studentModal" class="fixed inset-0 modal-overlay hidden z-50 flex items-center justify-center p-4"><div class="bg-white rounded-xl shadow-2xl max-w-4xl w-full max-h-[90vh] overflow-y-auto"><div id="studentModalContent"></div></div></div>`;
+    }
+
+    async function initStudents() {
+        let currentPageNum = 1;
+        async function loadStudents() {
+            const search = document.getElementById('studentSearch').value, dept = document.getElementById('studentDeptFilter').value, year = document.getElementById('studentYearFilter').value;
+            try {
+                const params = new URLSearchParams({ page: currentPageNum, limit: 10 });
+                if (search) params.append('search', search); if (dept) params.append('department', dept); if (year) params.append('year', year);
+                const data = await apiCall(`/students?${params}`);
+                if (currentUser.role === 'Student' && data.students.length > 0) currentStudentId = data.students[0].id;
+                const tbody = document.getElementById('studentsTableBody');
+                if (data.students.length === 0) tbody.innerHTML = '<tr><td colspan="7" class="px-4 py-8 text-center text-gray-500">No students found</td></tr>';
+                else tbody.innerHTML = data.students.map(s => `<tr class="border-b border-gray-100 hover:bg-gray-50"><td class="px-4 py-3 font-mono text-gray-600">${s.register_number}</td><td class="px-4 py-3 font-medium">${s.name}</td><td class="px-4 py-3"><span class="px-2 py-1 bg-blue-100 text-blue-800 rounded text-xs">${s.department_code}</span></td><td class="px-4 py-3">${s.year}${getOrdinal(s.year)} Year</td><td class="px-4 py-3"><span class="px-2 py-1 ${s.cgpa >= 7.5 ? 'bg-green-100 text-green-800' : s.cgpa >= 5 ? 'bg-yellow-100 text-yellow-800' : 'bg-red-100 text-red-800'} rounded text-xs font-medium">${s.cgpa}</span></td><td class="px-4 py-3">${s.arrears > 0 ? `<span class="px-2 py-1 bg-red-100 text-red-800 rounded text-xs font-bold">${s.arrears}</span>` : '<span class="text-green-600"><i class="fas fa-check"></i></span>'}</td><td class="px-4 py-3"><button onclick="viewStudentDetail(${s.id})" class="text-blue-600 hover:text-blue-800 mr-2"><i class="fas fa-eye"></i></button>${currentUser.role !== 'Student' ? `<button onclick="downloadReport(${s.id})" class="text-green-600 hover:text-green-800"><i class="fas fa-file-pdf"></i></button>` : ''}</td></tr>`).join('');
+                const paginationDiv = document.getElementById('studentsPagination');
+                paginationDiv.innerHTML = `<span class="text-sm text-gray-500">Showing ${(data.pagination.page - 1) * data.pagination.limit + 1} - ${Math.min(data.pagination.page * data.pagination.limit, data.pagination.total)} of ${data.pagination.total}</span><div class="flex gap-2"><button onclick="changePage(${currentPageNum - 1})" ${currentPageNum === 1 ? 'disabled' : ''} class="px-3 py-1 border rounded hover:bg-gray-50 disabled:opacity-50">Previous</button><button onclick="changePage(${currentPageNum + 1})" ${currentPageNum >= data.pagination.totalPages ? 'disabled' : ''} class="px-3 py-1 border rounded hover:bg-gray-50 disabled:opacity-50">Next</button></div>`;
+            } catch (error) { console.error('Load students error:', error); }
+        }
+        window.changePage = (page) => { currentPageNum = page; loadStudents(); };
+        window.viewStudentDetail = async (id) => {
+            try {
+                const data = await apiCall(`/students/${id}`);
+                const modal = document.getElementById('studentModal'), content = document.getElementById('studentModalContent');
+                content.innerHTML = `<div class="p-6"><div class="flex justify-between items-start mb-6"><div><h2 class="text-2xl font-bold text-gray-900">${data.student.name}</h2><p class="text-gray-500">${data.student.register_number} | ${data.student.department_name}</p></div><button onclick="closeStudentModal()" class="text-gray-400 hover:text-gray-600"><i class="fas fa-times text-xl"></i></button></div>
+                <div class="grid grid-cols-1 md:grid-cols-3 gap-4 mb-6"><div class="bg-blue-50 p-4 rounded-lg text-center"><p class="text-2xl font-bold text-blue-800">${data.cgpa}</p><p class="text-sm text-blue-600">CGPA</p></div><div class="bg-green-50 p-4 rounded-lg text-center"><p class="text-2xl font-bold text-green-800">${data.results?.length || 0}</p><p class="text-sm text-green-600">Subjects</p></div><div class="bg-red-50 p-4 rounded-lg text-center"><p class="text-2xl font-bold text-red-800">${data.arrears?.length || 0}</p><p class="text-sm text-red-600">Arrears</p></div></div>
+                ${data.marks?.length > 0 ? `<div class="mb-6"><h3 class="font-bold text-gray-900 mb-3">Internal Assessment Marks</h3><table class="w-full text-sm border"><thead class="bg-gray-50"><tr><th class="px-3 py-2 text-left">Subject</th><th class="px-3 py-2 text-center">IAE1</th><th class="px-3 py-2 text-center">IAE2</th><th class="px-3 py-2 text-center">IAE3</th><th class="px-3 py-2 text-center">Total</th><th class="px-3 py-2 text-center">Status</th></tr></thead><tbody>${data.marks.map(m => `<tr class="border-t"><td class="px-3 py-2">${m.subject_code} - ${m.subject_name}</td><td class="px-3 py-2 text-center ${m.iae1 < 40 ? 'text-red-600 font-bold' : ''}">${m.iae1}</td><td class="px-3 py-2 text-center ${m.iae2 < 40 ? 'text-red-600 font-bold' : ''}">${m.iae2}</td><td class="px-3 py-2 text-center ${m.iae3 < 40 ? 'text-red-600 font-bold' : ''}">${m.iae3}</td><td class="px-3 py-2 text-center font-medium">${m.total}</td><td class="px-3 py-2 text-center"><span class="px-2 py-1 rounded text-xs ${m.status === 'PASS' ? 'bg-green-100 text-green-800' : 'bg-red-100 text-red-800 font-bold'}">${m.status}</span></td></tr>`).join('')}</tbody></table></div>` : ''}
+                ${data.results?.length > 0 ? `<div class="mb-6"><h3 class="font-bold text-gray-900 mb-3">Semester Results</h3><table class="w-full text-sm border"><thead class="bg-gray-50"><tr><th class="px-3 py-2 text-left">Sem</th><th class="px-3 py-2 text-left">Subject</th><th class="px-3 py-2 text-center">Total</th><th class="px-3 py-2 text-center">Grade</th></tr></thead><tbody>${data.results.map(r => `<tr class="border-t"><td class="px-3 py-2">${r.semester}</td><td class="px-3 py-2">${r.subject_code} - ${r.subject_name}</td><td class="px-3 py-2 text-center">${r.total_marks}</td><td class="px-3 py-2 text-center"><span class="px-2 py-1 rounded text-xs font-bold ${getGradeClass(r.grade)}">${r.grade}</span></td></tr>`).join('')}</tbody></table></div>` : ''}
+                ${data.arrears?.length > 0 ? `<div class="mb-6"><h3 class="font-bold text-red-600 mb-3"><i class="fas fa-exclamation-triangle mr-2"></i>Pending Arrears</h3><div class="bg-red-50 p-4 rounded-lg">${data.arrears.map(a => `<div class="flex items-center gap-2 mb-2"><i class="fas fa-times-circle text-red-500"></i><span class="font-medium">${a.subject_code} - ${a.subject_name} (Sem ${a.semester})</span></div>`).join('')}</div></div>` : ''}</div>`;
+                modal.classList.remove('hidden');
+            } catch (error) { console.error('View student error:', error); }
+        };
+        window.closeStudentModal = () => { document.getElementById('studentModal').classList.add('hidden'); };
+        window.downloadReport = (id) => { const link = document.createElement('a'); link.href = `${API_URL}/report/${id}`; link.target = '_blank'; link.download = `student_report_${id}.pdf`; document.body.appendChild(link); link.click(); document.body.removeChild(link); };
+        document.getElementById('studentSearch').addEventListener('input', debounce(loadStudents, 300));
+        document.getElementById('studentDeptFilter').addEventListener('change', loadStudents);
+        document.getElementById('studentYearFilter').addEventListener('change', loadStudents);
+        loadStudents();
+    }
+
+    function renderMarks() {
+        return `<div class="max-w-4xl mx-auto space-y-6"><div class="bg-white rounded-xl shadow-sm p-6"><h2 class="text-xl font-bold text-gray-900 mb-6">Enter Internal Assessment Marks</h2>
+        <div class="grid grid-cols-1 md:grid-cols-2 gap-6 mb-6"><div><label class="block text-sm font-medium text-gray-700 mb-1">Select Student</label><select id="marksStudent" class="w-full px-4 py-2.5 border border-gray-300 rounded-lg"><option value="">Loading students...</option></select></div><div><label class="block text-sm font-medium text-gray-700 mb-1">Select Subject</label><select id="marksSubject" class="w-full px-4 py-2.5 border border-gray-300 rounded-lg"><option value="">Loading subjects...</option></select></div></div>
+        <div class="grid grid-cols-1 md:grid-cols-3 gap-6 mb-6"><div><label class="block text-sm font-medium text-gray-700 mb-1">IAE 1 (Max 100)</label><input type="number" id="marksIAE1" min="0" max="100" class="w-full px-4 py-2.5 border border-gray-300 rounded-lg" placeholder="Enter IAE 1 marks"></div><div><label class="block text-sm font-medium text-gray-700 mb-1">IAE 2 (Max 100)</label><input type="number" id="marksIAE2" min="0" max="100" class="w-full px-4 py-2.5 border border-gray-300 rounded-lg" placeholder="Enter IAE 2 marks"></div><div><label class="block text-sm font-medium text-gray-700 mb-1">IAE 3 (Max 100)</label><input type="number" id="marksIAE3" min="0" max="100" class="w-full px-4 py-2.5 border border-gray-300 rounded-lg" placeholder="Enter IAE 3 marks"></div></div>
+        <button id="submitMarksBtn" onclick="submitMarks()" class="bg-blue-600 hover:bg-blue-700 text-white font-semibold px-8 py-2.5 rounded-lg transition-colors"><i class="fas fa-save mr-2"></i>Save Marks</button></div>
+        <div class="bg-white rounded-xl shadow-sm p-6"><h3 class="text-lg font-bold text-gray-900 mb-4">Recent Marks Entry</h3><div class="table-container"><table class="w-full text-sm"><thead class="bg-gray-50"><tr><th class="px-4 py-3 text-left">Student</th><th class="px-4 py-3 text-left">Subject</th><th class="px-4 py-3 text-center">IAE1</th><th class="px-4 py-3 text-center">IAE2</th><th class="px-4 py-3 text-center">IAE3</th><th class="px-4 py-3 text-center">Total</th><th class="px-4 py-3 text-center">Status</th></tr></thead><tbody id="recentMarksTable"><tr><td colspan="7" class="px-4 py-4 text-center text-gray-500">Loading...</td></tr></tbody></table></div></div></div>`;
+    }
+
+    async function initMarks() {
+        try { const studentsData = await apiCall('/students?limit=100'); document.getElementById('marksStudent').innerHTML = '<option value="">Select Student</option>' + studentsData.students.map(s => `<option value="${s.id}">${s.register_number} - ${s.name}</option>`).join(''); } catch (error) { console.error(error); }
+        try { const subjectsData = await apiCall('/subjects'); document.getElementById('marksSubject').innerHTML = '<option value="">Select Subject</option>' + subjectsData.map(s => `<option value="${s.id}">${s.code} - ${s.name}</option>`).join(''); } catch (error) { console.error(error); }
+        loadRecentMarks();
+    }
+
+    async function loadRecentMarks() {
+        try {
+            const data = await apiCall('/marks'), tbody = document.getElementById('recentMarksTable');
+            if (data.length === 0) { tbody.innerHTML = '<tr><td colspan="7" class="px-4 py-4 text-center text-gray-500">No marks entered yet</td></tr>'; return; }
+            tbody.innerHTML = data.slice(0, 10).map(m => `<tr class="border-b border-gray-100"><td class="px-4 py-3">${m.student_name}</td><td class="px-4 py-3">${m.subject_code}</td><td class="px-4 py-3 text-center ${m.iae1 < 40 ? 'text-red-600 font-bold' : ''}">${m.iae1}</td><td class="px-4 py-3 text-center ${m.iae2 < 40 ? 'text-red-600 font-bold' : ''}">${m.iae2}</td><td class="px-4 py-3 text-center ${m.iae3 < 40 ? 'text-red-600 font-bold' : ''}">${m.iae3}</td><td class="px-4 py-3 text-center font-medium">${m.total}</td><td class="px-4 py-3 text-center"><span class="px-2 py-1 rounded text-xs font-bold ${m.status === 'PASS' ? 'bg-green-100 text-green-800' : 'bg-red-100 text-red-800'}">${m.status}</span></td></tr>`).join('');
+        } catch (error) { console.error(error); }
+    }
+
+    window.submitMarks = async () => {
+        const studentId = document.getElementById('marksStudent').value, subjectId = document.getElementById('marksSubject').value;
+        const iae1 = parseFloat(document.getElementById('marksIAE1').value) || 0, iae2 = parseFloat(document.getElementById('marksIAE2').value) || 0, iae3 = parseFloat(document.getElementById('marksIAE3').value) || 0;
+        if (!studentId || !subjectId) { showToast('Please select student and subject', 'error'); return; }
+        const btn = document.getElementById('submitMarksBtn'); btn.classList.add('btn-loading');
+        try { await apiCall('/marks', { method: 'POST', body: JSON.stringify({ studentId: parseInt(studentId), subjectId: parseInt(subjectId), iae1, iae2, iae3 }) }); showToast('Marks saved successfully', 'success'); document.getElementById('marksIAE1').value = ''; document.getElementById('marksIAE2').value = ''; document.getElementById('marksIAE3').value = ''; loadRecentMarks(); }
+        catch (error) { console.error(error); } finally { btn.classList.remove('btn-loading'); }
+    };
+
+    function renderResults() {
+        return `<div class="space-y-6">${currentUser.role === 'COE' ? `<div class="bg-white rounded-xl shadow-sm p-6"><h2 class="text-xl font-bold text-gray-900 mb-4">Upload Results</h2>
+        <div class="grid grid-cols-1 md:grid-cols-2 gap-6 mb-6"><div><label class="block text-sm font-medium text-gray-700 mb-1">Student</label><select id="resultStudent" class="w-full px-4 py-2.5 border border-gray-300 rounded-lg"><option value="">Select Student</option></select></div><div><label class="block text-sm font-medium text-gray-700 mb-1">Subject</label><select id="resultSubject" class="w-full px-4 py-2.5 border border-gray-300 rounded-lg"><option value="">Select Subject</option></select></div><div><label class="block text-sm font-medium text-gray-700 mb-1">Semester</label><select id="resultSemester" class="w-full px-4 py-2.5 border border-gray-300 rounded-lg"><option value="">Select Semester</option>${[1,2,3,4,5,6,7,8].map(s => `<option value="${s}">Semester ${s}</option>`).join('')}</select></div><div><label class="block text-sm font-medium text-gray-700 mb-1">Credits</label><input type="number" id="resultCredits" min="1" max="6" value="3" class="w-full px-4 py-2.5 border border-gray-300 rounded-lg"></div><div><label class="block text-sm font-medium text-gray-700 mb-1">Internal Marks</label><input type="number" id="resultInternal" min="0" max="100" class="w-full px-4 py-2.5 border border-gray-300 rounded-lg"></div><div><label class="block text-sm font-medium text-gray-700 mb-1">External Marks</label><input type="number" id="resultExternal" min="0" max="100" class="w-full px-4 py-2.5 border border-gray-300 rounded-lg"></div></div>
+        <button id="submitResultBtn" onclick="submitResult()" class="bg-blue-600 hover:bg-blue-700 text-white font-semibold px-8 py-2.5 rounded-lg"><i class="fas fa-upload mr-2"></i>Upload Result</button></div>` : ''}
+        <div class="bg-white rounded-xl shadow-sm p-6"><h3 class="text-lg font-bold text-gray-900 mb-4">Results & CGPA</h3><div id="resultsContent"><div class="flex items-center justify-center py-12"><div class="loading-spinner"></div></div></div></div></div>`;
+    }
+
+    async function initResults() {
+        if (currentUser.role === 'COE') {
+            try {
+                const studentsData = await apiCall('/students?limit=100');
+                document.getElementById('resultStudent').innerHTML = '<option value="">Select Student</option>' + studentsData.students.map(s => `<option value="${s.id}">${s.register_number} - ${s.name}</option>`).join('');
+                const subjectsData = await apiCall('/subjects');
+                document.getElementById('resultSubject').innerHTML = '<option value="">Select Subject</option>' + subjectsData.map(s => `<option value="${s.id}">${s.code} - ${s.name}</option>`).join('');
+            } catch (error) { console.error(error); }
+        }
+        loadResults();
+    }
+
+    async function loadResults() {
+        try {
+            const data = await apiCall('/results');
+            const container = document.getElementById('resultsContent');
+            if (!container) return;
+            if (!data || (Array.isArray(data) && data.length === 0)) {
+                container.innerHTML = '<p class="text-center text-gray-500 py-8">No results available</p>';
+                return;
+            }
+            const results = Array.isArray(data) ? data : (data.results || []);
+            container.innerHTML = `<div class="table-container"><table class="w-full text-sm"><thead class="bg-gray-50"><tr><th class="px-4 py-3 text-left">Semester</th><th class="px-4 py-3 text-left">Subject</th><th class="px-4 py-3 text-center">Marks</th><th class="px-4 py-3 text-center">Grade</th></tr></thead><tbody>${results.map(r => `<tr class="border-b"><td class="px-4 py-3">${r.semester ?? '-'}</td><td class="px-4 py-3">${r.subject_code || r.subject_name || '-'}</td><td class="px-4 py-3 text-center">${r.total_marks ?? r.marks ?? '-'}</td><td class="px-4 py-3 text-center"><span class="px-2 py-1 rounded text-xs font-bold ${getGradeClass(r.grade)}">${r.grade || '-'}</span></td></tr>`).join('')}</tbody></table></div>`;
+        } catch (error) {
+            const container = document.getElementById('resultsContent');
+            if (container) container.innerHTML = '<p class="text-center text-gray-500 py-8">Unable to load results. Please check the backend server.</p>';
+        }
+    }
+
+    window.submitResult = async () => {
+        const body = {
+            studentId: parseInt(document.getElementById('resultStudent').value),
+            subjectId: parseInt(document.getElementById('resultSubject').value),
+            semester: parseInt(document.getElementById('resultSemester').value),
+            credits: parseInt(document.getElementById('resultCredits').value),
+            internalMarks: parseFloat(document.getElementById('resultInternal').value),
+            externalMarks: parseFloat(document.getElementById('resultExternal').value)
+        };
+        if (!body.studentId || !body.subjectId || !body.semester) { showToast('Please complete student, subject and semester', 'error'); return; }
+        const btn = document.getElementById('submitResultBtn'); btn.classList.add('btn-loading');
+        try { await apiCall('/results', { method: 'POST', body: JSON.stringify(body) }); showToast('Result uploaded successfully', 'success'); initResults(); }
+        catch (error) { console.error(error); } finally { btn.classList.remove('btn-loading'); }
+    };
+
+    function renderCGPA() {
+        return `<div class="space-y-6"><div class="bg-white rounded-xl shadow-sm p-6"><h2 class="text-xl font-bold text-gray-900 mb-4">CGPA Analysis</h2><div id="cgpaContent" class="py-8 text-center text-gray-500">Loading CGPA analysis...</div><canvas id="cgpaChart" height="120"></canvas></div></div>`;
+    }
+
+    async function initCGPA() {
+        try {
+            const data = await apiCall('/cgpa');
+            const value = data.cgpa ?? data.myCGPA ?? data.currentCGPA ?? 'N/A';
+            const el = document.getElementById('cgpaContent');
+            if (el) el.innerHTML = `<div class="text-center"><div class="text-5xl font-bold text-blue-600">${typeof value === 'number' ? value.toFixed(2) : value}</div><p class="text-gray-500 mt-2">Current CGPA</p></div>`;
+            if (data.semesters && document.getElementById('cgpaChart')) {
+                chartInstances.cgpaChart = new Chart(document.getElementById('cgpaChart'), { type: 'line', data: { labels: data.semesters.map(x => 'Sem ' + x.semester), datasets: [{ label: 'CGPA', data: data.semesters.map(x => x.cgpa), tension: 0.3 }] }, options: { responsive: true } });
+            }
+        } catch (error) {
+            const el = document.getElementById('cgpaContent');
+            if (el) el.innerHTML = '<p>Unable to load CGPA analysis. Please check the backend server.</p>';
+        }
+    }
+
+    function renderPrediction() {
+        return `<div class="max-w-4xl mx-auto"><div class="bg-white rounded-xl shadow-sm p-8"><div class="flex items-center gap-4 mb-6"><div class="w-14 h-14 bg-purple-100 rounded-xl flex items-center justify-center"><i class="fas fa-brain text-purple-600 text-2xl"></i></div><div><h2 class="text-xl font-bold text-gray-900">AI-Based CGPA Prediction</h2><p class="text-gray-500">Artificial Neural Network powered prediction</p></div></div><div id="predictionContent" class="text-center py-12"><div class="loading-spinner mx-auto"></div><p class="mt-4 text-gray-500">Loading prediction...</p></div></div></div>`;
+    }
+
+    async function initPrediction() {
+        try {
+            let id = currentStudentId;
+            if (!id) {
+                const students = await apiCall('/students?limit=1');
+                if (students.students?.length) id = students.students[0].id;
+            }
+            if (!id) throw new Error('Student not found');
+            currentStudentId = id;
+            const pred = await apiCall(`/predict/student/${id}`);
+            const el = document.getElementById('predictionContent');
+            el.innerHTML = `<div class="text-center"><p class="text-gray-500">Predicted CGPA</p><div class="text-6xl font-bold text-purple-600 mt-2">${pred.predictedCGPA ?? pred.prediction ?? 'N/A'}</div>${pred.risk ? `<span class="inline-block mt-4 px-4 py-2 rounded-full font-medium ${getRiskClass(pred.risk)}">${pred.risk} RISK</span>` : ''}<p class="mt-6 text-sm text-gray-500">Prediction generated using the trained ANN model.</p></div>`;
+        } catch (error) {
+            const el = document.getElementById('predictionContent');
+            if (el) el.innerHTML = '<p class="text-gray-500">Prediction unavailable. Please check the backend server and trained model.</p>';
+        }
+    }
+
+    function renderReports() {
+        return `<div class="max-w-4xl mx-auto"><div class="bg-white rounded-xl shadow-sm p-8"><div class="flex items-center gap-4 mb-6"><div class="w-14 h-14 bg-red-100 rounded-xl flex items-center justify-center"><i class="fas fa-file-pdf text-red-600 text-2xl"></i></div><div><h2 class="text-xl font-bold text-gray-900">Student Reports</h2><p class="text-gray-500">Generate and download student result reports</p></div></div><div id="reportsContent" class="py-8 text-center text-gray-500">Loading reports...</div></div></div>`;
+    }
+
+    async function initReports() {
+        const el = document.getElementById('reportsContent');
+        if (!el) return;
+        try {
+            const data = await apiCall('/students?limit=50');
+            const students = data.students || [];
+            if (!students.length) { el.innerHTML = '<p>No students available.</p>'; return; }
+            el.innerHTML = `<div class="space-y-3 text-left">${students.map(s => `<div class="flex items-center justify-between border rounded-lg p-4"><div><p class="font-medium">${s.name}</p><p class="text-sm text-gray-500">${s.register_number}</p></div><button onclick="downloadReport(${s.id})" class="px-4 py-2 bg-red-600 text-white rounded-lg"><i class="fas fa-download mr-2"></i>PDF</button></div>`).join('')}</div>`;
+        } catch (error) { el.innerHTML = '<p>Unable to load reports. Please check the backend server.</p>'; }
+    }
+
+    function getOrdinal(n) {
+        n = Number(n);
+        if (n % 100 >= 11 && n % 100 <= 13) return 'th';
+        return n % 10 === 1 ? 'st' : n % 10 === 2 ? 'nd' : n % 10 === 3 ? 'rd' : 'th';
+    }
+
+    function debounce(fn, delay) {
+        let timer;
+        return (...args) => { clearTimeout(timer); timer = setTimeout(() => fn(...args), delay); };
+    }
+
+    renderApp();
+</script>
+</body>
+</html>
